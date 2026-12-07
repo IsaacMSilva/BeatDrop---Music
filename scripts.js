@@ -76,23 +76,21 @@ const allPl = () => [...P, ...UPL.map(u => ({ ...u, desc: 'Playlist sua', h: hue
 const getPl = id => allPl().find(p => p.id === id);
 const getList = id => id === 'liked' ? [...liked].filter(x => DB.has(x)) : id === 'local' ? localIds : (getPl(id) || { ids: [] }).ids.filter(x => DB.has(x));
 
-/* ---------- API iTunes (JSONP: funciona sem CORS) ---------- */
-let jc = 0;
-function jsonp(url) {
-  return new Promise((res, rej) => {
-    const cb = '__jp' + (++jc), s = document.createElement('script');
-    const clean = () => { clearTimeout(tm); delete window[cb]; s.remove(); };
-    const tm = setTimeout(() => { clean(); rej(new Error('timeout')); }, 12000);
-    window[cb] = d => { clean(); res(d); };
-    s.onerror = () => { clean(); rej(new Error('rede')); };
-    s.src = url + (url.includes('?') ? '&' : '?') + 'callback=' + cb;
-    document.head.appendChild(s);
-  });
+/* ---------- API iTunes (fetch + CORS, com tempo limite) ---------- */
+async function getJSON(url, ms = 12000) {
+  const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), ms);
+  try {
+    const r = await fetch(url, { signal: ctl.signal });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    return await r.json();
+  } finally { clearTimeout(tm); }
 }
-const big = u => (u || '').replace(/\d+x\d+bb/, '400x400bb').replace('100x100', '400x400');
+// Só aceita URLs https: dados externos nunca viram javascript:, data: etc.
+const safeUrl = u => { try { const x = new URL(u); return x.protocol === 'https:' ? x.href : ''; } catch { return ''; } };
+const big = u => safeUrl(u).replace(/\d+x\d+bb/, '400x400bb').replace('100x100', '400x400');
 const mapIt = r => ({
   id: 'i' + r.trackId, title: r.trackName, artist: r.artistName, album: r.collectionName, albumId: r.collectionId,
-  art: big(r.artworkUrl100), src: r.previewUrl, dur: (r.trackTimeMillis || 0) / 1000, remote: true, h: hue(r.artistName)
+  art: big(r.artworkUrl100), src: safeUrl(r.previewUrl), dur: (r.trackTimeMillis || 0) / 1000, remote: true, h: hue(r.artistName)
 });
 
 /* ---------- Sintetizador das faixas demo ---------- */
@@ -248,9 +246,9 @@ async function searchView() {
   if (!q) { res.innerHTML = `<h2>Navegar por gênero</h2><div class="genres">${GENRES.map(([n, h]) => `<button class="genre" data-genre="${esc(n)}" style="background:${grad(h)}">${esc(n)}</button>`).join('')}</div>`; return; }
   res.innerHTML = '<p class="empty">Buscando…</p>';
   try {
-    const d = await jsonp(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=40&country=BR`);
+    const d = await getJSON(`https://itunes.apple.com/search?term=${encodeURIComponent(q)}&media=music&entity=song&limit=40&country=BR`);
     if (tok !== searchTok || !$('#res')) return;
-    const items = (d.results || []).filter(r => r.previewUrl && r.trackId).map(mapIt);
+    const items = (d.results || []).filter(r => r.trackId).map(mapIt).filter(t => t.src);
     items.forEach(t => DB.set(t.id, t)); lastRes = items.map(t => t.id);
     const albs = [], seen = new Set();
     items.forEach(t => { if (t.albumId && !seen.has(t.albumId) && albs.length < 8) { seen.add(t.albumId); albs.push(t); } });
@@ -289,9 +287,9 @@ async function albumView(el) {
   el.innerHTML = '<p class="empty">Carregando álbum…</p>';
   try {
     if (!m.ids) {
-      const d = await jsonp(`https://itunes.apple.com/lookup?id=${id}&entity=song&country=BR`);
+      const d = await getJSON(`https://itunes.apple.com/lookup?id=${encodeURIComponent(id)}&entity=song&country=BR`);
       const c = (d.results || []).find(r => r.wrapperType === 'collection') || {};
-      const ts = (d.results || []).filter(r => r.wrapperType === 'track' && r.previewUrl).map(mapIt);
+      const ts = (d.results || []).filter(r => r.wrapperType === 'track').map(mapIt).filter(t => t.src);
       ts.forEach(t => DB.set(t.id, t));
       m = ALB[id] = Object.assign(m, { name: c.collectionName || m.name, artist: c.artistName || m.artist, art: big(c.artworkUrl100) || m.art, ids: ts.map(t => t.id), year: (c.releaseDate || '').slice(0, 4) });
     }
